@@ -71,14 +71,14 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(36, innerWidth / innerHeight, 0.01, 300);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
-controls.autoRotateSpeed = 0.7;
+controls.autoRotateSpeed = 1.1;
 const world = new THREE.Group();
-world.position.y = -0.75;                       // 수식 아래로
+world.position.y = -0.85;                       // 수식 아래로
 scene.add(world);
 
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-const after = new AfterimagePass(0.0);
+const after = new AfterimagePass(0.55);
 composer.addPass(after);
 const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.45, 0.45, 0.0);
 composer.addPass(bloom);
@@ -87,12 +87,17 @@ composer.addPass(new OutputPass());
 // ───────────────────────── 설정 ─────────────────────────
 const P = {
   깊이: 1.0,
-  시간속도: 1.0,
+  시간속도: 1.5,
+  율동: 1.6,      // 2 + W·sin(…) 의 W  (원본 1)
+  호흡: 2.2,      // d 안의 cos(e+2t+…) 진폭 (원본 1)
+  수축: 0.2,      // 몸통이 오므렸다 펴지는 정도 (원본 0)
+  채찍: 1.0,      // 촉수 끝으로 갈수록 커지는 파도 (원본 0)
+  유영: 1.0,      // 두 해파리가 3차원 경로를 헤엄침 (원본 0)
   점크기: 1.0,
   밝기: 0.9,
   반짝임: 0.35,
   원근명암: 0.55,
-  잔상: 0.0,
+  잔상: 0.55,
   글로우: 0.45,
   자동카메라: true,
   색: '흰빛',
@@ -106,11 +111,13 @@ const P = {
 // 덧붙인 깊이: k̃ = (같은 진폭)·sin(i+t/4),  z = (y·k̃/5)(2+sin(2d+y−4t))
 //   → 점마다 (k, k̃) 가 반지름 A 인 원 위를 돈다. 원본 그림은 이 원을 옆에서 본 그림자(k 만 남음)이고,
 //     d·q·c 는 원본과 똑같이 k 로만 계산하므로 정면에서 보면 원본 그림과 정확히 같다.
-const N = 10000, S = 1 / 82;
+const N = 10000, S = 1 / 105;
 const pos = new Float32Array(N * 3), ph = new Float32Array(N), side = new Float32Array(N);
 const raw = new Float32Array(N * 3);
 for (let i = 0; i < N; i++) { ph[i] = Math.random(); side[i] = i & 1; }
 const C = { x: 0, y: 0, z: 0 };
+const ORIGINAL = { 율동: 1, 호흡: 1, 수축: 0, 채찍: 0, 유영: 0, 시간속도: 1, 잔상: 0 };
+const DYNAMIC  = { 율동: 1.6, 호흡: 2.2, 수축: 0.2, 채찍: 1.0, 유영: 1.0, 시간속도: 1.5, 잔상: 0.55 };
 
 function compute(t, depth) {
   for (let i = 0; i < N; i++) {
@@ -119,23 +126,34 @@ function compute(t, depth) {
     const th = i + t / 4;
     const k = A * Math.cos(th), kt = A * Math.sin(th);
     const e = y0 / 3 - 13;
-    const d = Math.hypot(k, e) + Math.cos(e + 2 * t + 4 * odd);
-    const wob = 2 + Math.sin(2 * d + y0 - 4 * t);
-    const q = y0 * k / 5 * wob + 80;
+    const d = Math.hypot(k, e) + P.호흡 * Math.cos(e + 2 * t + 4 * odd);
+    const wob = 2 + P.율동 * Math.sin(2 * d + y0 - 4 * t);
+    const pulse = 1 + P.수축 * Math.sin(1.7 * t + odd * Math.PI - y0 * 0.25);   // 종이 오므라드는 파동이 촉수로 전해짐
+    const q = (y0 * k / 5 * wob + 80) * pulse;
     const c = d / 4 - t / 2 + 3 * odd;
-    raw[i * 3] = q * Math.cos(c);
-    raw[i * 3 + 1] = q * Math.sin(c) + 9 * d;
-    raw[i * 3 + 2] = y0 * kt / 5 * wob * depth;
+    // 촉수 채찍: y(=촉수 쪽으로 갈수록) 커지는 진행파
+    const W = P.채찍, ph2 = odd * Math.PI;
+    const whipX = W * 2.6 * y0 * Math.sin(0.8 * y0 - 2.6 * t + ph2);
+    const whipZ = W * 3.2 * y0 * Math.cos(0.65 * y0 - 3.1 * t + ph2);
+    // 유영: 두 해파리가 서로를 감돌며 3차원 리사주 경로를 헤엄친다
+    const R = P.유영 * 70, sg = odd ? -1 : 1;
+    const swX = sg * R * Math.sin(0.45 * t), swY = R * 0.55 * Math.sin(0.62 * t + ph2), swZ = sg * R * Math.cos(0.45 * t);
+    raw[i * 3] = q * Math.cos(c) + whipX + swX;
+    raw[i * 3 + 1] = q * Math.sin(c) + 9 * d + swY;
+    raw[i * 3 + 2] = y0 * kt / 5 * wob * depth * pulse + whipZ + swZ;
   }
 }
 // 시간 평균 중심을 한 번 구해 화면 가운데에 둔다
 (function center() {
   let sx = 0, sy = 0, m = 0;
+  const keep = { ...P };
+  Object.assign(P, ORIGINAL);
   for (let f = 0; f < 24; f++) {
     compute(f * 0.7, 1);
     for (let i = 0; i < N; i++) { sx += raw[i * 3]; sy += raw[i * 3 + 1]; m++; }
   }
   C.x = sx / m; C.y = sy / m;
+  Object.assign(P, keep);
 })();
 function update(t) {
   compute(t, P.깊이);
@@ -205,7 +223,9 @@ document.getElementById('note').innerHTML = `
   원본의 k 는 진폭 × <b>cos</b>(i + t/4) 인데, 여기에 짝이 되는 <span class="g">k̃ = 진폭 × sin(i + t/4)</span> 을 두면
   점마다 (k, k̃) 가 원을 돕니다. 원본 그림은 그 원을 옆에서 본 그림자인 셈이고,
   <span class="g">z</span> 는 q 의 흔들림 항을 k̃ 로 바꾼 것입니다.
-  x, y 는 원본과 똑같이 계산하므로 <b>정면에서 보면 원본과 정확히 같은 그림</b>이 되고, 돌려 보면 몸통과 촉수가 부피를 가집니다.
+  돌려 보면 몸통과 촉수가 부피를 가집니다.
+  기본값은 <b>역동적</b> 움직임(출렁임·호흡을 키우고, 종 수축·촉수 채찍·3차원 유영을 더함)입니다.
+  패널의 <b>‘원본 움직임 그대로’</b>를 누르면 x, y 가 원본 식과 같아져 정면에서 원본 그림과 똑같이 보입니다.
   <br>마우스: 회전 · 휠: 확대 · <b>H</b>: 글자/패널 숨기기`;
 
 // ───────────────────────── 시점 ─────────────────────────
@@ -224,7 +244,16 @@ document.querySelectorAll('#views button').forEach(b => b.onclick = () => goView
 // ───────────────────────── 패널 ─────────────────────────
 const gui = new GUI({ title: '천상의 메두사 3D' });
 gui.add(P, '깊이', 0, 2, 0.01).name('깊이 z 배율 (0 = 원본 평면)');
-gui.add(P, '시간속도', 0, 3, 0.05).name('시간 t 속도');
+gui.add(P, '시간속도', 0, 4, 0.05).name('시간 t 속도');
+const fm = gui.addFolder('움직임');
+fm.add(P, '율동', 0, 2, 0.01).name('율동 (몸통 출렁임)');
+fm.add(P, '호흡', 0, 4, 0.01).name('호흡 (d 의 흔들림)');
+fm.add(P, '수축', 0, 0.45, 0.01).name('수축 (종 오므리기)');
+fm.add(P, '채찍', 0, 2.5, 0.01).name('채찍 (촉수 파도)');
+fm.add(P, '유영', 0, 2.5, 0.01).name('유영 (헤엄 범위)');
+const preset = o => { Object.assign(P, o); after.uniforms.damp.value = P.잔상; gui.controllersRecursive().forEach(c => c.updateDisplay()); };
+fm.add({ f: () => preset(DYNAMIC) }, 'f').name('▶ 역동적으로 (기본)');
+fm.add({ f: () => { preset(ORIGINAL); P.깊이 = P.깊이; } }, 'f').name('▶ 원본 움직임 그대로');
 gui.add(P, '색', ['흰빛', '두 몸통 색', '깊이 색']).name('색');
 gui.add(P, '점크기', 0.3, 3, 0.05).name('점 크기');
 gui.add(P, '밝기', 0.2, 2.5, 0.05).name('밝기');
