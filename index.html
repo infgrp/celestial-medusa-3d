@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>천상의 메두사 · Celestial Medusa 3D (three.js)</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #eee;
+               font-family: "HCR Batang", "Batang", "Noto Serif KR", serif; }
+  canvas { display: block; }
+  #hud { position: fixed; top: 0; left: 0; right: 0; text-align: center; pointer-events: none;
+         padding-top: 2.2vh; text-shadow: 0 0 12px #000, 0 0 4px #000; }
+  #title { font-family: "Cambria", "Palatino Linotype", "Times New Roman", serif;
+           font-size: clamp(28px, 4.6vw, 64px); letter-spacing: .02em; line-height: 1.05; }
+  #subtitle { font-size: clamp(13px, 1.4vw, 19px); color: #aab; margin: .35em 0 .8em; }
+  .eq { font-size: clamp(12px, 1.25vw, 19px); margin: .3em 0; color: #f4f4f4; }
+  .eq.new { color: #ffd890; }
+  #views { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; gap: 6px; }
+  #views button { background: #111a; color: #ccd; border: 1px solid #445; border-radius: 6px; padding: 6px 12px;
+                  font: 13px "Malgun Gothic", sans-serif; cursor: pointer; }
+  #views button:hover { background: #223; color: #fff; }
+  #note { position: fixed; left: 16px; bottom: 58px; max-width: 450px; font-size: 13.5px;
+          line-height: 1.6; color: #9aa; text-shadow: 0 0 6px #000; }
+  #note b { color: #dde; font-weight: normal; } #note .g { color: #ffd890; }
+  #credit { position: fixed; right: 16px; bottom: 12px; font-size: 12px; color: #667; }
+  .hidden { display: none !important; }
+  .lil-gui { --font-family: "Malgun Gothic", sans-serif; --font-size: 12.5px; --width: 270px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hud">
+  <div id="title">Celestial Medusa</div>
+  <div id="subtitle">천상의 메두사 — 점 10 000개의 평면 수식에 깊이 z 를 더해 입체로</div>
+  <div id="eqs"></div>
+</div>
+<div id="note"></div>
+<div id="views">
+  <button data-v="front">정면 (원본 그림)</button>
+  <button data-v="side">옆</button>
+  <button data-v="top">위</button>
+  <button data-v="iso">비스듬히</button>
+</div>
+<div id="credit">원본 수식: “Celestial Medusa” (Parth Hirpara) · 깊이 z 는 이 페이지에서 덧붙임</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { AfterimagePass } from 'three/addons/postprocessing/AfterimagePass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import GUI from 'three/addons/libs/lil-gui.module.min.js';
+
+// ───────────────────────── 무대 ─────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(0x000000, 1);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(36, innerWidth / innerHeight, 0.01, 300);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.autoRotateSpeed = 0.7;
+const world = new THREE.Group();
+world.position.y = -0.75;                       // 수식 아래로
+scene.add(world);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const after = new AfterimagePass(0.0);
+composer.addPass(after);
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.45, 0.45, 0.0);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// ───────────────────────── 설정 ─────────────────────────
+const P = {
+  깊이: 1.0,
+  시간속도: 1.0,
+  점크기: 1.0,
+  밝기: 0.9,
+  반짝임: 0.35,
+  원근명암: 0.55,
+  잔상: 0.0,
+  글로우: 0.45,
+  자동카메라: true,
+  색: '흰빛',
+};
+
+// ───────────────────────── 수식 ─────────────────────────
+// 원본(2D):
+//   y=i/790, k=(y<8 ? 9+6 sin(y⊕9) : 4+cos y)·cos(i+t/4), e=y/3−13,
+//   d=√(k²+e²)+cos(e+2t+4(i mod 2)), q=(y·k/5)(2+sin(2d+y−4t))+80,
+//   c=d/4−t/2+3(i mod 2), x=q cos c, y=q sin c+9d
+// 덧붙인 깊이: k̃ = (같은 진폭)·sin(i+t/4),  z = (y·k̃/5)(2+sin(2d+y−4t))
+//   → 점마다 (k, k̃) 가 반지름 A 인 원 위를 돈다. 원본 그림은 이 원을 옆에서 본 그림자(k 만 남음)이고,
+//     d·q·c 는 원본과 똑같이 k 로만 계산하므로 정면에서 보면 원본 그림과 정확히 같다.
+const N = 10000, S = 1 / 82;
+const pos = new Float32Array(N * 3), ph = new Float32Array(N), side = new Float32Array(N);
+const raw = new Float32Array(N * 3);
+for (let i = 0; i < N; i++) { ph[i] = Math.random(); side[i] = i & 1; }
+const C = { x: 0, y: 0, z: 0 };
+
+function compute(t, depth) {
+  for (let i = 0; i < N; i++) {
+    const y0 = i / 790, odd = i & 1;
+    const A = y0 < 8 ? 9 + 6 * Math.sin((y0 | 0) ^ 9) : 4 + Math.cos(y0);
+    const th = i + t / 4;
+    const k = A * Math.cos(th), kt = A * Math.sin(th);
+    const e = y0 / 3 - 13;
+    const d = Math.hypot(k, e) + Math.cos(e + 2 * t + 4 * odd);
+    const wob = 2 + Math.sin(2 * d + y0 - 4 * t);
+    const q = y0 * k / 5 * wob + 80;
+    const c = d / 4 - t / 2 + 3 * odd;
+    raw[i * 3] = q * Math.cos(c);
+    raw[i * 3 + 1] = q * Math.sin(c) + 9 * d;
+    raw[i * 3 + 2] = y0 * kt / 5 * wob * depth;
+  }
+}
+// 시간 평균 중심을 한 번 구해 화면 가운데에 둔다
+(function center() {
+  let sx = 0, sy = 0, m = 0;
+  for (let f = 0; f < 24; f++) {
+    compute(f * 0.7, 1);
+    for (let i = 0; i < N; i++) { sx += raw[i * 3]; sy += raw[i * 3 + 1]; m++; }
+  }
+  C.x = sx / m; C.y = sy / m;
+})();
+function update(t) {
+  compute(t, P.깊이);
+  for (let i = 0; i < N; i++) {
+    pos[i * 3] = (raw[i * 3] - C.x) * S;
+    pos[i * 3 + 1] = -(raw[i * 3 + 1] - C.y) * S;     // 캔버스 좌표(아래로 +y)를 뒤집음
+    pos[i * 3 + 2] = raw[i * 3 + 2] * S;
+  }
+  geo.attributes.position.needsUpdate = true;
+}
+
+const geo = new THREE.BufferGeometry();
+geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+geo.setAttribute('aPh', new THREE.BufferAttribute(ph, 1));
+geo.setAttribute('aSide', new THREE.BufferAttribute(side, 1));
+const mat = new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: { value: 0 }, uSize: { value: 1 }, uBright: { value: 1 }, uTwinkle: { value: 0.35 },
+    uPR: { value: renderer.getPixelRatio() }, uDepthShade: { value: 0.55 }, uCamDist: { value: 7 },
+    uColorMode: { value: 0 },
+  },
+  vertexShader: /* glsl */`
+    attribute float aPh, aSide;
+    uniform float uTime, uSize, uBright, uTwinkle, uPR, uDepthShade, uCamDist, uColorMode;
+    varying float vA; varying vec3 vC;
+    void main() {
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      gl_Position = projectionMatrix * mv;
+      gl_PointSize = 2.4 * uSize * uPR * (7.0 / -mv.z);
+      float tw = 1.0 - uTwinkle + uTwinkle * (0.5 + 0.5 * sin(uTime * 2.3 + aPh * 6.2832));
+      // 카메라에서 먼 점일수록 어둡게 — 입체감
+      float near = smoothstep(uCamDist + 2.2, uCamDist - 2.2, -mv.z);
+      vA = 0.8 * uBright * tw * mix(1.0, 0.25 + 0.75 * near, uDepthShade);
+      if (uColorMode < 0.5) vC = vec3(1.0);
+      else if (uColorMode < 1.5) vC = aSide < 0.5 ? vec3(0.75, 0.9, 1.0) : vec3(1.0, 0.82, 0.62);
+      else vC = mix(vec3(0.55, 0.7, 1.0), vec3(1.0, 0.75, 0.95), clamp(position.z * 0.6 + 0.5, 0.0, 1.0));
+    }`,
+  fragmentShader: /* glsl */`
+    varying float vA; varying vec3 vC;
+    void main() {
+      vec2 p = gl_PointCoord * 2.0 - 1.0;
+      float r2 = dot(p, p);
+      if (r2 > 1.0) discard;
+      gl_FragColor = vec4(vC * exp(-r2 * 3.2) * vA, 1.0);
+    }`,
+  transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
+});
+const pts = new THREE.Points(geo, mat);
+pts.frustumCulled = false;
+world.add(pts);
+
+// ───────────────────────── 글자 ─────────────────────────
+const EQS = [
+  [String.raw`y=\tfrac{i}{790},\quad k=\bigl(y<8\ ?\ 9+6\sin(y\oplus 9)\ :\ 4+\cos y\bigr)\cdot\cos\!\bigl(i+\tfrac{t}{4}\bigr)`, ''],
+  [String.raw`e=\tfrac{y}{3}-13,\quad d=\sqrt{k^2+e^2}+\cos\bigl(e+2t+4(i \bmod 2)\bigr)`, ''],
+  [String.raw`q=\tfrac{y\cdot k}{5}\cdot\bigl(2+\sin(2d+y-4t)\bigr)+80`, ''],
+  [String.raw`c=\tfrac{d}{4}-\tfrac{t}{2}+3(i \bmod 2),\quad x=q\cos c,\quad y=q\sin c+9d`, ''],
+  [String.raw`\tilde k=\bigl(\cdots\bigr)\cdot\sin\!\bigl(i+\tfrac{t}{4}\bigr),\qquad z=\tfrac{y\cdot\tilde k}{5}\cdot\bigl(2+\sin(2d+y-4t)\bigr)`, 'new'],
+];
+const box = document.getElementById('eqs');
+for (const [s, cls] of EQS) {
+  const d = document.createElement('div'); d.className = 'eq ' + cls;
+  katex.render(s, d, { throwOnError: false }); box.appendChild(d);
+}
+document.getElementById('note').innerHTML = `
+  i = 0, 1, …, 9999 인 점마다 위의 식을 계산합니다. 원본은 평면 그림(x, y)입니다.
+  원본의 k 는 진폭 × <b>cos</b>(i + t/4) 인데, 여기에 짝이 되는 <span class="g">k̃ = 진폭 × sin(i + t/4)</span> 을 두면
+  점마다 (k, k̃) 가 원을 돕니다. 원본 그림은 그 원을 옆에서 본 그림자인 셈이고,
+  <span class="g">z</span> 는 q 의 흔들림 항을 k̃ 로 바꾼 것입니다.
+  x, y 는 원본과 똑같이 계산하므로 <b>정면에서 보면 원본과 정확히 같은 그림</b>이 되고, 돌려 보면 몸통과 촉수가 부피를 가집니다.
+  <br>마우스: 회전 · 휠: 확대 · <b>H</b>: 글자/패널 숨기기`;
+
+// ───────────────────────── 시점 ─────────────────────────
+const VIEWS = {
+  front: [0, 0, 8.2], side: [8.2, 0, 0], top: [0, 8.2, 0.001], iso: [5.2, 2.6, 6.0],
+};
+let tween = null;
+function goView(v, instant = false) {
+  const to = new THREE.Vector3(...VIEWS[v]);
+  if (v !== 'iso') P.자동카메라 = false, gui.controllersRecursive().forEach(c => c.updateDisplay());
+  if (instant) { camera.position.copy(to); return; }
+  tween = { from: camera.position.clone(), to, s: 0 };
+}
+document.querySelectorAll('#views button').forEach(b => b.onclick = () => goView(b.dataset.v));
+
+// ───────────────────────── 패널 ─────────────────────────
+const gui = new GUI({ title: '천상의 메두사 3D' });
+gui.add(P, '깊이', 0, 2, 0.01).name('깊이 z 배율 (0 = 원본 평면)');
+gui.add(P, '시간속도', 0, 3, 0.05).name('시간 t 속도');
+gui.add(P, '색', ['흰빛', '두 몸통 색', '깊이 색']).name('색');
+gui.add(P, '점크기', 0.3, 3, 0.05).name('점 크기');
+gui.add(P, '밝기', 0.2, 2.5, 0.05).name('밝기');
+gui.add(P, '반짝임', 0, 1, 0.01).name('반짝임');
+gui.add(P, '원근명암', 0, 1, 0.01).name('먼 점 어둡게');
+gui.add(P, '잔상', 0, 0.95, 0.01).name('잔상(꼬리)').onChange(v => after.uniforms.damp.value = v);
+gui.add(P, '글로우', 0, 1.5, 0.01).name('글로우').onChange(v => bloom.strength = v);
+gui.add(P, '자동카메라').name('카메라 자동 회전');
+gui.add({ f: () => saveShot(3840, 2160) }, 'f').name('4K PNG 저장');
+
+const qs = new URLSearchParams(location.search);
+goView(VIEWS[qs.get('view')] ? qs.get('view') : 'iso', true);
+if (qs.get('view') && qs.get('view') !== 'iso') P.자동카메라 = false;
+if (qs.get('depth')) P.깊이 = +qs.get('depth');
+gui.controllersRecursive().forEach(c => c.updateDisplay());
+
+// ───────────────────────── 4K 저장 ─────────────────────────
+function saveShot(w, h) {
+  const oldPR = renderer.getPixelRatio(), oldW = innerWidth, oldH = innerHeight;
+  renderer.setPixelRatio(1);
+  renderer.setSize(w, h, false); composer.setSize(w, h);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  mat.uniforms.uPR.value = h / oldH;
+  composer.render();
+  const a = document.createElement('a');
+  a.download = 'celestial-medusa-3d-4k.png';
+  a.href = renderer.domElement.toDataURL('image/png');
+  a.click();
+  renderer.setPixelRatio(oldPR);
+  renderer.setSize(oldW, oldH); composer.setSize(oldW, oldH);
+  camera.aspect = oldW / oldH; camera.updateProjectionMatrix();
+  mat.uniforms.uPR.value = oldPR;
+}
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
+});
+addEventListener('keydown', e => {
+  if (e.key === 'h' || e.key === 'H') {
+    for (const id of ['hud', 'note', 'credit', 'views']) document.getElementById(id).classList.toggle('hidden');
+    gui.domElement.classList.toggle('hidden');
+  }
+});
+
+// ───────────────────────── 루프 ─────────────────────────
+const clock = new THREE.Clock();
+let time = 0, t = 0;
+function tick() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  time += dt;
+  t += dt * 0.75 * P.시간속도;                 // 원작: 프레임마다 t += π/240 (60fps ≈ 0.785/초)
+  update(t);
+  if (tween) {
+    tween.s = Math.min(1, tween.s + dt * 1.4);
+    const s = tween.s * tween.s * (3 - 2 * tween.s);
+    const r = THREE.MathUtils.lerp(tween.from.length(), tween.to.length(), s);
+    camera.position.copy(tween.from.clone().normalize().lerp(tween.to.clone().normalize(), s).normalize().multiplyScalar(r));
+    if (tween.s >= 1) tween = null;
+  }
+  const u = mat.uniforms;
+  u.uTime.value = time; u.uSize.value = P.점크기; u.uBright.value = P.밝기; u.uTwinkle.value = P.반짝임;
+  u.uDepthShade.value = P.원근명암; u.uCamDist.value = camera.position.distanceTo(controls.target);
+  u.uColorMode.value = { '흰빛': 0, '두 몸통 색': 1, '깊이 색': 2 }[P.색];
+  controls.autoRotate = P.자동카메라 && !tween;
+  controls.update();
+  composer.render();
+  requestAnimationFrame(tick);
+}
+tick();
+</script>
+</body>
+</html>
